@@ -387,3 +387,38 @@ pmOS 自己跑 GPU 用的是厂商内核（kgsl，`linux-xiaomi-raphael` 6.5 ven
 - 换/pmOS 补丁过的内核版本（例如把 pmOS 的 a6xx 补丁比对过来）
 - 或者放弃主线 GPU，用厂商内核 + kgsl（但那样就没有 /dev/dri 和 GNOME）
 - 或者接受软件渲染
+
+## 2026-11-28 14:20 —— GPU 起来了！zap shader 是关键
+
+真正的根因是 **zap shader**：
+
+- DTS 里 `gpu_mem` 预留区只有 `0x2000`（8 KiB），而设备真正的 `a640_zap.mbn` 是 **14,256 字节**，
+  塞不进去。之前只能拿 3.2 KiB 的 `a630_zap.mbn` 顶替——PIL 能加载，但 GPU 的 secure 上下文
+  是错的，GMU 起来后 OOB/RSC 全部失败（`a6xx_gmu_set_oob` 超时、`Unable to power on the GPU RSC`）。
+- 把 `gpu_mem` 扩到 `0x4000`（16 KiB），换上 **stock 的 a640_zap.mbn（14,256 B，
+  来自 pmOS `firmware-xiaomi-raphael` 的 touchscreen/adreno 源仓库）** 之后：
+  ```
+  gnome-shell: Added device '/dev/dri/card0' (msm) using atomic mode setting.
+  gnome-shell: Created gbm renderer for '/dev/dri/card0'
+  gnome-shell: Obtained a high priority EGL context
+  dmesg GPU 错误数: 0
+  devfreq 2c00000.gpu: 257 MHz ⇄ 585 MHz 正常切换
+  ```
+
+### 踩坑记录（重要）
+
+同样来自 Xiaomi 固件的 **`a630_sqe.fw`（31,980 B）不能用**：换上去之后系统能起网，
+但 sshd/acm 全不工作，只能 fastboot 救回来。**必须用 linux-firmware 的
+`a630_sqe.fw`（34,188 B）**。`a640_gmu.bin` 两边是同一个文件（37,680 B，md5 一致）。
+
+所以最终固件组合是：
+
+| 文件 | 来源 | 大小 |
+|---|---|---|
+| `qcom/a630_sqe.fw` | linux-firmware | 34,188 |
+| `qcom/a640_gmu.bin` | 通用（两边一致）| 37,680 |
+| `qcom/a640_zap.mbn` | stock / pmOS firmware 包 | 14,256 |
+| `qcom/sm8150/xiaomi/raphael/a640_zap.mbn` | 同上 | 14,256 |
+| `lib/firmware/goodix_gt9886_*_f11.bin` | pmOS firmware 包 | 88K / 1.8K |
+
+外加 DTS：`gpu_mem` = `0x4000`。

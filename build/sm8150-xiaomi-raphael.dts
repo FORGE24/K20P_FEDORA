@@ -117,7 +117,7 @@
 
 		gpu_mem: memory@98f15000 {
 			no-map;
-			reg = <0x0 0x98f15000 0x0 0x2000>;
+			reg = <0x0 0x98f15000 0x0 0x4000>;
 		};
 
 		spss_mem: memory@99000000 {
