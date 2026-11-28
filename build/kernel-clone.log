@@ -1,0 +1,3 @@
+正克隆到 'kernel'...
+致命错误：无法打开 '/run/media/forge/889dc643-5963-4417-b219-508778766cc7/K20P-MAINLINE/build/kernel/.git/objects/pack/tmp_pack_7ZeKei' 进行读取: 没有那个文件或目录
+致命错误：fetch-pack：无效的 index-pack 输出

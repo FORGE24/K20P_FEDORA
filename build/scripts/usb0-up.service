@@ -1,0 +1,9 @@
+[Unit]
+Description=Static address on the USB ECM interface
+After=sysinit.target local-fs.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/usb0-up.sh
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target

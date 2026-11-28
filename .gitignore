@@ -1,0 +1,32 @@
+# ---- build products / downloads (multi-GB, rebuildable) ----
+build/out/
+build/kernel/
+build/rpms/
+build/fedora43/
+build/rootfs/
+build/rootfs.img
+build/rootfs.img.bak
+build/pmos-rootfs/
+build/tools/
+build/initramfs/
+build/initramfs-raphael/
+build/alpine.tgz
+build/transfer/*.tar.zst
+build/transfer/*.tar.xz
+build/transfer/*.tar.gz
+build/transfer/*.tgz
+build/transfer/*.img
+build/transfer/*.apk
+
+# ---- images / archives ----
+out/
+*.img
+*.simg
+*.iso
+*.zst
+*.xz
+*.tar.gz
+
+# ---- editor / session junk ----
+.dsh-probe
+.DS_Store

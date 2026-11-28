@@ -1,0 +1,9 @@
+[Unit]
+Description=Set the clock from the USB link host
+After=usb0-up.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/phone-time.sh
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target

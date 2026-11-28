@@ -1,0 +1,201 @@
+# raphael 跑 Fedora 43 —— 状态（2026-11-28 12:50）
+
+## 现在是什么状态
+
+**Fedora 43 aarch64 在手机上跑起来了，可以 SSH 进去。**
+
+```
+$ ssh root@172.16.42.1       # 密码 fedora
+Linux k20p 6.16.9-sm8150 aarch64
+NAME="Fedora Linux"  VERSION="43 (Forty Three)"
+systemctl is-system-running → running   (0 failed units)
+Startup finished in 1.747s (kernel) + 3.114s (userspace) = 4.861s
+```
+
+- 磁盘：userdata 分区 230G，根文件系统已扩到 **126G（可用 120G）**，见下面「扩容」。
+- 内核：pmOS 的 `6.16.9-sm8150`，boot 分区 `/dev/sda28`，rootfs `userdata` = `/dev/sda31`（ext4 4K 块，LABEL=FEDORA）。
+- 网络：USB gadget 走 **ECM**，手机 `usb0` = `172.16.42.1/24` + `169.254.1.1/16`；
+  主机侧出现 `enp0s20f0u3`（MAC `5a:8d:f4:1f:74:dd`），内核自动加载 `cdc_ether`。
+- 串口：ACM 也还在，`/dev/ttyACM*` 115200 8N1，acm-debug 给 root bash（断线可重连）。
+
+### 主机侧一次性配置（NetworkManager）
+
+```bash
+sudo nmcli connection add type ethernet ifname enp0s20f0u3 con-name usbphone \
+  ipv4.method manual ipv4.addresses 172.16.42.2/24 ipv6.method disabled
+sudo nmcli connection up usbphone
+```
+
+（接口名会随插的 USB 口变化，用 `ip -br link | grep -v -e lo -e eno -e wl` 找那个新出现的。
+不开 DHCP 也能救：手机同时监听 `169.254.1.1/16`，主机回退到 link-local 时也能通。）
+
+## 走到这一步踩的坑（都已在脚本里修掉）
+
+| 现象 | 真因 | 修法 |
+|---|---|---|
+| `exec systemd: No such file or directory` | 140 个 RPM 里 **102 个解包失败**（RPM 里 `/usr/lib64` 是 0555，非 root 的 cpio 写不进去，脚本只打 WARN），glibc 的 libc/ld-linux 根本没进镜像 | `mk-rootfs.sh` 在 `unshare -r` 里重建，`/usr/lib64` 从 96 项回到 831 项 |
+| `Attempted to kill init! exitcode=0x100` | 上一条的直接后果：动态链接器缺失 → systemd 加载失败 → PID 1 退出 | 同上 |
+| 8 秒一轮重启 | panic 后没人喂 PMIC 看门狗（`CONFIG_PANIC_TIMEOUT=-1` 不会自己重启） | 同上 |
+| `mount /mnt/root/proc: No such file` | 镜像里没有 `/proc`、`/sys` 目录 | init 里 `mkdir -p` + 镜像补目录 |
+| `Can't lookup blockdev` / DEV 为空 | busybox 的 `blkid` 不支持 `-s LABEL -o value`（只打印整行） | 改用 `findfs "$ROOT"` |
+| gadget 枚举成功但串口没数据 | init 早期 `> /dev/ttyGS0` 在 devtmpfs 上**建出普通文件**，挡住 cdc_acm 建设备节点 | 先判 `[ -c ]` 再写，早期先 `rm` 掉残留文件 |
+| PID 1 留在 initramfs | busybox `switch_root` 会自己再 move /proc,/sys,/dev，我们已经手动 move 过 → 它失败退出 | 改成 `exec chroot /mnt/root /usr/lib/systemd/systemd`（`exec` 是关键，systemd 必须自己是 PID 1） |
+| 满屏 `sleep: not found` / `can't open /dev/tty0` | 调试 shell 循环在切根后成孤儿，busybox 没了、/dev 也搬走了 | 切根前杀掉所有调试 shell |
+| `sshd: Unable to locate executable '/usr/sbin/sshd'` | `/usr/sbin` 是 `filesystem` 包的 `%post` 产物，不是文件；镜像里没有它 | `ln -sfn bin /usr/sbin`（脚本里补上） |
+| `dbus.socket: Socket service dbus.service not loaded` | `dbus.service` 是 dbus-broker 包 `%post` 建的别名 | 建 `dbus.service → dbus-broker.service` 软链 |
+| ssh 密码登不进 | `/etc/pam.d/system-auth`、`password-auth` 来自 authselect 包（不在 RPM 集里），PAM 栈是残的 | sshd 侧 `UsePAM no`（`sshd_config.d/00-nopam.conf`），走 shadow 校验；以后装了 authselect 可以再打开 |
+| `usb0` 起不来 | `usb0-up.service` 调 `/sbin/ip` → `/usr/sbin/ip` → 没有 `/usr/sbin` | 同上补 `/usr/sbin`；脚本里改用 `/usr/bin/ip` |
+
+## 产物 / 怎么重建
+
+```
+build/scripts/mk-rootfs.sh        # RPM → rootfs.img/.simg（必须在 unshare -r 里跑）
+build/scripts/mk-initramfs.sh     # init.sh → initramfs.cpio.gz
+build/scripts/init.sh             # initramfs 的 /init（gadget/findfs/chroot）
+build/scripts/acm-debug.sh|service# 串口调试 shell
+build/scripts/usb0-up.sh|service  # usb0 固定地址
+build/scripts/mk-bootimg.sh       # 早期版本，cmdline 现在是手工拼的
+```
+
+一键重建：
+
+```bash
+unshare -r --mount --propagation private sh build/scripts/mk-rootfs.sh
+sh build/scripts/mk-initramfs.sh
+mkbootimg --header_version 0 --kernel build/out/Image616.gz-dtb \
+  --ramdisk build/out/initramfs.cpio.gz --base 0x0 --kernel_offset 0x8000 \
+  --ramdisk_offset 0x1000000 --tags_offset 0x100 --pagesize 4096 \
+  --cmdline "console=tty0 earlycon=msm_geni_serial,0xa90000 loglevel=8 ignore_loglevel selinux=0 pmos_root=LABEL=FEDORA" \
+  -o build/out/boot-fedora616.img
+fastboot flash boot build/out/boot-fedora616.img
+fastboot flash userdata build/out/rootfs.simg
+```
+
+## 包管理（dnf）—— 已可用
+
+手机上的 `dnf5 5.2.18` + `rpm 6.0.2` 都装好了，实测 `dnf5 install tree / nano / htop` 全部成功，
+现在 rpmdb 里有 167 个包。
+
+三个关键点，缺一个 dnf 就用不了：
+
+1. **rpmdb 是导入出来的**：rootfs 是 `cpio` 解包的，没有包数据库，dnf 会以为系统是空的，
+   装任何东西都试图把 glibc 再装一遍 → 文件冲突。解决办法：
+   `rpm --root=$R --ignorearch --justdb --nodeps --noscripts --force -i rpms/*.rpm`
+   （`mk-rootfs.sh` 的 `[3/5] rpmdb` 步骤，161 个包，8MB 数据库）
+2. **手机没网**：主机上跑 `build/scripts/host-share.py`
+   （HTTP CONNECT 代理 `172.16.42.2:3128` + 时间服务 `:8080`），
+   手机的 `/etc/dnf/dnf.conf` 里 `proxy=http://172.16.42.2:3128`。
+   这样不需要动主机防火墙/做 NAT。
+3. **时钟**：这块主板的 PMIC RTC 是坏的（`hwclock: No such device`，读出来 1970），
+   开机时间是错的 → 所有 TLS 握手都报证书错误。`phone-time.service` 会从
+   `http://172.16.42.2:8080/time` 拿时间并 `date -s`。
+
+另外 `/etc/os-release` 里缺 `VERSION_ID=43`（这批 RPM 的 fedora-release 没写），
+导致 dnf 的 `$releasever` 解析不出来、metalink 404；`mk-rootfs.sh` 已补上，
+运行时也可以用 `/etc/dnf/vars/releasever` 兜底。
+
+**主机重启后**记得重新起 helper：`python3 build/scripts/host-share.py`
+（NM 的 `usbphone` 连接是持久的，不用重配）。
+
+## 扩容（4G 镜像 → 128G）
+
+镜像只做 4G（刷写快、体积小），开机时由 initramfs 在**挂载之前**把它长到 128G：
+
+```
+[init] grow: dev=/dev/sda31 cur=1048576 want=33554432
+[init] grow: e2fsck start      rc=1     ← rc=1 表示“修好了错误”，正常
+[init] grow: resize2fs 128G start  rc=0
+[init] grow: now 33554432 blocks
+```
+
+为什么不能在线 `resize2fs`：内核直接拒绝
+
+```
+ext4_resize_begin:81: There are errors in the filesystem, so online resizing is not allowed
+```
+
+因为之前几次硬重启把超级块留成 `clean with errors`，而且 `debugfs` 打开时报
+`Block bitmap checksum does not match bitmap`。所以必须**卸载状态下先 fsck 再扩容**，
+这就是 init 里那段 `pmos_grow=128G` 逻辑（幂等：已经是 128G 就跳过）。
+
+initramfs 里原来只有 busybox，没有 e2fsprogs，所以用
+[build/scripts/fetch-initramfs-tools.sh](build/scripts/fetch-initramfs-tools.sh)
+从 Alpine 3.24 拉 `e2fsck`/`resize2fs`/`dumpe2fs`（musl 版）。注意 Alpine 的
+`libblkid` 还依赖 `libeconf.so.0`，漏了它工具会静默加载失败、扩容悄悄跳过
+（第一次就是栽在这里）。
+
+## GNOME（装了，会话能起，但屏幕是黑的）
+
+- `dnf5 group install gnome-desktop` 已装：1127 个包，`gnome-shell` 49.10 / `mutter` 49.8 /
+  `gdm` 49.4；`graphical.target` + GDM 自动登录 `k20p`（密码 `k20p`）。
+- Wayland 会话确实是活的（`loginctl` 里 `Type=wayland`，GNOME Software/PackageKit 在跑），
+  但显示器一直黑：mutter 报 `libEGL warning: egl: failed to create dri2 screen`，
+  拿不到 GL renderer 就没法合成。
+
+### GPU 起不来的链条（逐条排除过）
+
+1. `a630_sqe.fw`、`a640_gmu.bin` 缺失 → 已放进 **initramfs**。
+   （必须放 initramfs：msm/adreno 在内核启动早期就 probe，那时盘还没挂；
+   这也是这版"chroot 启动"的副作用——内核线程的文件系统根仍是 initramfs。）
+2. `a640_gmu.bin` 名字一开始搞成 `a630_gmu.bin`，内核要的是 a640 → 改对后
+   `[drm] Loaded GMU firmware v2.0.261`。
+3. zap shader：DTS 里 `gpu_mem` 预留区只有 `0x2000`（8 KiB），
+   linux-firmware 的 `qcom/sm8150/a640_zap.mbn` 是 14 KiB → `-22 (EINVAL)`。
+   换成 3.2 KiB 的 `a630_zap.mbn` 后不再报 zap 错误。
+4. 现在卡在**电源域**：
+   ```
+   a6xx_rpmh_start: Unable to power on the GPU RSC
+   adreno_load_gpu: Couldn't power up the GPU: -110
+   qcom-rpmhpd 18200000.rsc:power-controller: sync_state() pending due to ad00000.clock-controller
+   ```
+   即 GPU_CC（`ad00000.clock-controller`）没起来，RPMH 电源域一直在等它。
+   这是内核/DT 层的活（gpucc-sm8150 + interconnect + OPP），不是装包能解决的。
+
+### 已编好，等手机接回来
+
+远端 16 核机（sa1koro@2409:8a7c:…）上按上面的补丁编完了：
+
+```
+Image            29,934,080   (6.16.9-sm8150, 与现内核同版本号 → 模块路径不变)
+DTB                  97,773   (含 goodix gt9886 节点)
+modules             143 个 .ko
+boot.img          16,228,352  → build/out/boot-fedora616-gt.img
+```
+
+装法（`build/scripts/install-kernel-phone.sh`）：scp 上去 → `dd of=/dev/sda28` →
+替换 `/lib/modules/6.16.9-sm8150` → `depmod` → 重启。**不用进 fastboot**。
+
+### 补丁内容（历史记录）
+
+`build/transfer/raphael-gpu-touch.tar.zst`（59 KB）里是 `kernel.config` +
+`sm8150-xiaomi-raphael.dts` + `build-gpu-touch.sh`，在 `~/raphael-build`
+（放着 `linux-7.2.3.tar.xz`）里跑 `sh build-gpu-touch.sh` 即可。
+
+1. **GPU**：`sync_state() pending due to ad00000.clock-controller` 里的 `ad00000`
+   是 **camcc**（`clock-controller@ad00000`，相机时钟控制器）。它没有驱动
+   （`# CONFIG_SM_CAMCC_8150 is not set`），而它 `power-domains = <&rpmhpd SM8150_MMCX>`，
+   于是 rpmhpd 的 sync_state 永远 pending → `a6xx_rpmh_start` 打不开 GPU。
+   打开 `CONFIG_SM_CAMCC_8150=y` 是直指根因的修法（gpucc/videocc 已经在树里且已启用，
+   dispcc 节点没有 power-domains，不参与同步）。
+2. **触摸**：downstream DTS 确认是 Goodix **gt9889/gt9886**，i2c19 0x5d，
+   irq GPIO122（下降沿）、reset GPIO54、3.3V GPIO98、1.8V GPIO100。
+   DTS 里加了 `touchscreen@5d` + 两个 gpio 控制的 fixed-regulator（`avdd28-supply`/`vddio-supply`），
+   驱动侧只补了一个 compatible（`goodix,gt9886`），因为上游 `goodix.c` 的 of_match 表里没有它。
+
+### 免 GPU 的用法
+
+`gdm` 那套 Wayland 会话不依赖屏幕也能跑，想"看见"桌面可以走远程：
+装 `gnome-remote-desktop`（RDP）或 `tigervnc-server`，从主机连 `172.16.42.1`。
+
+## 还没做 / 可以继续的
+
+- `getty@tty1` 仍然失败：PAM 栈缺失（authselect），装了 authselect 并跑 `authselect select sssd` 之类就能修；目前不影响 ssh。
+- 内核还是 pmOS 的 6.16.9；7.2.3 主线内核还没在这个 rootfs 上验证过。
+- 显示：帧缓冲/DRM 是起来的（`msmdrmfb`），但没有任何 UI（没装桌面），也没有输入设备。
+- 想在主机重启后继续装包：先 `python3 build/scripts/host-share.py`。
+- GNOME 的显示：要么继续攻 GPU 电源域（`ad00000.clock-controller` / gpucc-sm8150），
+  要么先用 RDP/VNC 远程桌面。
+- 重刷 4G 的 `rootfs.simg` 后，用带 `pmos_grow=128G` 的 boot 镜像启动一次即可重新长到 128G
+  （现在的 `build/out/boot-fedora616.img` 已经默认带上）。
+- 更“正规”的联网方式是把 NM 的 `usbphone` 改成 `ipv4.method shared`（主机自动开 DHCP+NAT），
+  但那样手机要跑 DHCP 客户端；现在的代理方案不用 root 也能用。

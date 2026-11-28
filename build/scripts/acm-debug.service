@@ -1,0 +1,11 @@
+[Unit]
+Description=Debug console on CDC-ACM gadget (ttyGS0)
+DefaultDependencies=no
+After=systemd-journald.service
+Before=emergency.service emergency.target rescue.service rescue.target
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/acm-debug.sh
+Restart=no
+[Install]
+WantedBy=sysinit.target
