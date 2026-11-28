@@ -864,3 +864,57 @@ dmesg: authenticate → authenticated → associate (status=0) 全部干净
   差异可能就在 zboot 的打包方式（`CONFIG_EFI_ZBOOT`）或 appended-DTB 的处理上。
 
 手机已用 fastboot 刷回已验证可用的 `boot-gk73-dspoff.img`，恢复正常。
+
+## 2026-11-28 22:15 —— 基带重大进展：modem 被识别 + 声卡出现 + 拨号请求可达
+
+### 1. modem 固件必须用本机的
+
+之前用 GengWei deb 里的 `modem.mbn`，modem 起来后不断崩溃（`fatal error without message` ×10），
+QMI/QRTR 从不出现，ModemManager 看不到设备。
+
+改用**本机 modem 分区**的固件后解决：
+
+```bash
+mount -o ro /dev/disk/by-partlabel/modem /mnt/modem      # FAT32，含 image/modem.mdt + modem.bXX
+pil-squasher /tmp/modem-own.mbn /mnt/modem/image/modem.mdt   # 分片合成单文件（musl 静态交叉编译）
+cp /tmp/modem-own.mbn /lib/firmware/qcom/sm8150/Xiaomi/raphael/modem.mbn
+```
+
+结果：
+
+```
+mmcli -L → /org/freedesktop/ModemManager1/Modem/0 [QUALCOMM INCORPORATED]
+state: connected   access tech: lte   signal 52%   registration: home
+packet service: attached    voice: emergency only: no
+```
+
+### 2. 音频：DSP 全部启用但 fastrpc 不再刷屏
+
+之前为了止住 fastrpc 死循环（232,308 行/3 分钟），把整个 ADSP/SLPI 在 DTB 里禁用了，
+代价是**没有音频**。
+
+正确做法（已刷入 `build/out/raphael73-audio.dtb`）：**保留 DSP，只禁用 fastrpc 子节点**
+（在 `compatible = "qcom,fastrpc"` 后加 `status = "disabled"`）。
+
+```bash
+rproc: slpi running · modem running · cdsp running · adsp running
+fastrpc 日志: 2 行（之前 232k 行）
+/proc/asound/cards: 0 [Raphael]: sm8150_raphael - Raphael   ← 声卡出来了
+slimbus: 2 个设备
+load: 1.57
+```
+
+### 3. 拨号：请求可达，但状态不前进
+
+```
+mmcli -m 0 --voice-create-call="number=008617771662570"
+→ Successfully created new call: /org/freedesktop/ModemManager1/Call/0
+mmcli -m 0 --voice-list-calls → Call/0 outgoing (unknown)
+mmcli -m 0 --voice-hangup-all → QMI protocol error (90): IncompatibleState
+```
+
+即：呼叫对象建出来了，但 **modem 不上报呼叫状态**（无 dialing/ringing/active），
+挂断还被拒（IncompatibleState）——说明 modem 的 **voice 服务并未真正工作**。
+
+可能原因：本机固件的 voice 配置（mcfg/voice NV）不完整、或 SIM 未开通语音、
+或 QMI voice 服务需要单独启用。下一步应在 QMI 层面抓 `QMI_VOICE` 请求/指示。
