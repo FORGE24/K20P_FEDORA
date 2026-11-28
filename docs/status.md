@@ -918,3 +918,43 @@ mmcli -m 0 --voice-hangup-all → QMI protocol error (90): IncompatibleState
 
 可能原因：本机固件的 voice 配置（mcfg/voice NV）不完整、或 SIM 未开通语音、
 或 QMI voice 服务需要单独启用。下一步应在 QMI 层面抓 `QMI_VOICE` 请求/指示。
+
+## 2026-11-28 22:25 —— 声卡 + 3.5mm 耳机打通
+
+### 硬件层（本来就正常）
+
+```
+0 [Raphael]: sm8150_raphael - Raphael
+WCD934x codec: probe 成功，mixer 控制齐全（CDC_IF TX0..TX13 等）
+input: Raphael Headset Jack      ← 3.5mm 插孔检测（MBHC 阻抗检测 HPH_L/HPH_R）
+```
+
+### 缺的是 UCM 配置
+
+```
+MultiMedia1: ASoC: no backend DAIs enabled ... missing ALSA mixer-based routing or UCM profile
+aplay -D plughw:0,0 → EINVAL
+```
+
+DPCM 的前台 PCM 必须靠 UCM 把 mixer 路由设好才能连到后台 DAI。
+
+### 修法
+
+1. 从 GengWei 的 `alsa-xiaomi-raphael` 包提取 UCM：
+   ```
+   /usr/share/alsa/ucm2/Raphael/{HiFi.conf,Raphael.conf}
+   /usr/share/alsa/ucm2/conf.d/sm8150_raphael/{HiFi.conf,sm8150_raphael.conf,xiaomi-XiaomiRedmiK20Pro.conf}
+   ```
+2. 装 `alsa-ucm-utils`（**注意**：`alsaucm` 在这个包里，不是 `alsa-utils`）
+3. 设置路由：
+   ```
+   alsaucm -c Raphael list _verbs                          → 0: HiFi
+   alsaucm -c Raphael set _verb HiFi set _enadev Speaker   → 喇叭（TFA9874）
+   alsaucm -c Raphael set _verb HiFi set _enadev Headphone → 3.5mm 耳机（WCD9340，单数 Headphone！）
+   aplay -D plughw:0,0 /usr/share/sounds/alsa/Front_Center.wav   → 正常播放
+   ```
+
+### 备注
+
+PipeWire 仍显示「虚拟输出」sink（它自己的 UCM 匹配还没成功），
+但底层 ALSA 已完全可用；后续可调 PipeWire 的 UCM 匹配或直接用 ALSA。
