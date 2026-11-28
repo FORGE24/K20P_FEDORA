@@ -810,3 +810,32 @@ iw reg set CN  → country CN: DFS-FCC
 `device/power/reset/rfkill0/uevent`，缺 `name/address/features`，且
 `hciconfig hci0 up` → `-EOPNOTSUPP`、mgmt 索引为空 —— 需要在 `hci_qca.c` 的
 `qca_open`/`qca_setup` 上做修改（下一步）。
+
+## 2026-11-28 18:18 —— WiFi 彻底通了（5GHz + 上网）
+
+之前 “连不上/会掉” 的三处根因都修掉了：
+
+1. **省电**：`wifi.powersave=2` + `iw dev wld0 set power_save off`
+2. **监管域**：`country 00 (world)` → `CN`（否则 5GHz 不可用）；`wifi-regdom.service` 开机执行
+3. **随机 MAC**：GengWei DTB 的 wifi 节点没有 `mac-address`，ath10k 报
+   `invalid MAC address; choosing random`，每次开机 MAC 都变。
+   用 NM 的 `wifi.cloned-mac-address=stable` 固定下来。
+
+实测连 XiaShanyun-5G：
+
+```
+nmcli dev wifi connect "XiaShanyun-5G" password ...
+→ 成功激活
+iw dev wld0 link: SSID XiaShanyun-5G, freq 5745 (ch149), signal -73dBm
+wld0: 192.168.2.106/24, default via 192.168.2.1
+ping 192.168.2.1  0% loss
+ping 223.5.5.5    0% loss (32ms)      ← 能上外网
+连接已保存（XiaShanyun-5G: 802-11-wireless），开机会自动连
+dmesg: authenticate → authenticated → associate (status=0) 全部干净
+```
+
+## 待办
+
+- 蓝牙：等 16 核机把 7.3 源码传完 → 编译 → 改 `hci_qca.c`（`qca_open`/`qca_setup`）
+- 彻底固定 MAC：给 DTB 的 wifi 节点加 `mac-address`
+- 语音通话：需要音频（ADSP/SLPI 目前被禁用来止 fastrpc 刷屏）
