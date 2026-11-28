@@ -655,3 +655,30 @@ hci0: QCA setup on UART is completed
 
 `dnf5 system-upgrade download --releasever=45` 已经在后台跑（仓库已加载完，正在下包）。
 下完后 `dnf5 system-upgrade reboot` 进入离线升级。
+
+## 2026-11-28 17:20 —— 升级到 Fedora 45 ✓
+
+用 `dnf5 system-upgrade download --releasever=45 --allowerasing` 下好事务
+（1262 个包，460 MB 缓存），`dnf5 -y offline reboot` 离线执行，重启后：
+
+```
+NAME="Fedora Linux"
+VERSION="45 (Forty Five)"
+RELEASE_TYPE=stable
+kernel 7.3.0-rc5-sm8150-gc033da1fc4fe
+```
+
+升级后核对：
+
+| 项目 | 状态 |
+|---|---|
+| GPU | ✅ /dev/dri/{card0,renderD128}，mutter 拿到 EGL context |
+| 电池/充电 | ✅ upower active，95% charging |
+| 蓝牙 | ✅ hci0（mgmt 注册问题仍在）|
+| modem | ✅ running |
+| 服务 | ✅ rmtfs / tqftpserv / modem-start / upower |
+| WiFi | ⚠️ 升级后 ath10k 绑上了但没出 phy，需要重试 |
+
+注：用户提供的 `Fedora-Workstation-Live-45-1.4.aarch64.iso` 里 **没有 RPM 包**
+（只有 LiveOS/squashfs.img），不能当包源用；升级走的是 dnf 在线事务。
+该 ISO 可作为“全新 F45 rootfs”的备用来源（unsquashfs 提取）。
