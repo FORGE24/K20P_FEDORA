@@ -422,3 +422,30 @@ pmOS 自己跑 GPU 用的是厂商内核（kgsl，`linux-xiaomi-raphael` 6.5 ven
 | `lib/firmware/goodix_gt9886_*_f11.bin` | pmOS firmware 包 | 88K / 1.8K |
 
 外加 DTS：`gpu_mem` = `0x4000`。
+
+## 2026-11-28 14:35 —— WiFi / BT 进展
+
+### 已做
+
+- WCN3990 固件放进手机 rootfs 的 `/lib/firmware`（不是 initramfs，wifi/bt 是启动后才加载的）：
+  - `ath10k/WCN3990/hw1.0/wlanmdsp.mbn`（4 MB，与 pmOS firmware 包里的同一个文件，md5 一致）
+  - `ath10k/WCN3990/hw1.0/{firmware-5.bin,board-2.bin}`
+  - `qca/{crbtfw21.tlv,crnv21.bin}` + `qca/raphael/crnv21.bin`
+  - `qcom/sm8150/xiaomi/raphael/wlanmdsp.mbn`
+- DTS 补上 WiFi 缺的那一路供电：`vdd-3.3-ch1-supply = <&vreg_l10c_3p3>`
+  （之前只有 ch0，驱动报 `supply vdd-3.3-ch1 not found, using dummy regulator`）。
+  现在 regulator_summary 里能看到 `18800000.wifi-vdd-3.3-ch1 -> ldo10` 了。
+- `build/scripts/fetch-firmware-wlan-bt.sh` 一键装固件。
+
+### 还卡着
+
+- `ath10k_snoc` 能绑定 `18800000.wifi`，但没有出现 `wlan0`/phy，probe 之后没有任何日志
+  （连 `failed to probe firmware` 都没有）。下一步要抓 QMI/WCSS 握手（`qmi.c`）和
+  `wifi` 节点用到的 `aoss_qmp`/`qdss` 时钟。
+- 蓝牙还没有 DT 节点：pmOS 的 raphael DTS 里是
+  ```
+  &uart13 { status="okay"; ... bluetooth { compatible="qcom,wcn3998-bt";
+              vddio/vddxo/vddrf/vddch0-supply; max-speed=<3200000>;
+              firmware-name="raphael/crnv21.bin"; }; };
+  ```
+  我们的 DTS 只有 `&wifi`，没有 uart13/bluetooth，也没有 `qup_uart13` 的 pinctrl。
