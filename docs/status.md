@@ -958,3 +958,19 @@ DPCM 的前台 PCM 必须靠 UCM 把 mixer 路由设好才能连到后台 DAI。
 
 PipeWire 仍显示「虚拟输出」sink（它自己的 UCM 匹配还没成功），
 但底层 ALSA 已完全可用；后续可调 PipeWire 的 UCM 匹配或直接用 ALSA。
+
+## 2026-11-28 22:28 —— 隐藏蓝牙；麦克风待补 UCM
+
+- 蓝牙在 GNOME 里隐藏（控制器本来就注册不上）：
+  ```
+  systemctl disable --now bluetooth && systemctl mask --now bluetooth
+  → masked / inactive
+  ```
+- 麦克风：`arecord -D plughw:0,0` 仍是 EINVAL —— 与放音同一个原因：
+  **UCM 里没有 Mic 设备**（`HiFi.conf` 只有 `Speaker`、`Headphone` 两节），
+  所以采集 PCM 没有后端 DAI。
+  已确认的采集控制齐全：`ADC MUX0..7`、`ADC1 Volume`、`CDC_IF TX0..TX13 MUX`；
+  `arecord -l` 能看到 `MultiMedia1`/`MultiMedia2` 采集设备。
+  下一步：给 UCM 加 `SectionDevice."Mic"`（WCD934x 路径：AMIC → ADC → DEC0 →
+  CDC_IF TX0 → slimbus → MultiMedia capture），然后
+  `alsaucm -c Raphael set _enadev Mic` + `arecord`。
