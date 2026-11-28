@@ -358,3 +358,32 @@ adreno_load_gpu: Couldn't power up the GPU: -22
 
 结论：sm8150 的 a640 在主线 6.16 上的 GMU 上电链路还不完整（pmOS 自己也是用厂商内核跑 GPU）。
 GNOME 能起但 mutter 报 `egl: failed to create dri2 screen`，即没有 GL 加速。
+
+## 2026-11-28 14:00 —— GPU 供电/OPP 实验结论
+
+按"补供电 + OPP"的思路逐项验证，结论是这两个都不是瓶颈：
+
+1. **OPP 已经正常**：GPU 的 devfreq 设备 `2c00000.gpu` 有频率表
+   `257/345/427/499/585 MHz`（675 MHz 被 speed-bin `0x3` 过滤掉了，符合预期）。
+   `/sys/class/devfreq/2c00000.gpu/available_frequencies` 不是空的，所以不是 OPP 表没注册。
+2. **GDSC 能上电**：用 `echo on > /sys/bus/platform/devices/2c6a000.gmu/power/control`
+   强制 GMU 设备 runtime resume 后，`gpu_cx_gdsc` 立刻变成 `on` —— 说明 gpucc 的
+   GDSC 和供电通路是好的。
+3. **把 GMU 常开也救不了**：给 `a6xx_gmu_init()` 打补丁，在 `pm_runtime_enable()`
+   后加 `pm_runtime_get_sync(gmu->dev)`（保持 GMU 一直上电），重新编译刷机，
+   结果不变：
+   ```
+   gpu hw init failed: -22
+   a6xx_gmu_set_oob: Timeout waiting for GMU OOB set GPU_SET: 0x0
+   a6xx_rpmh_start: Unable to power on the GPU RSC
+   ```
+   即 GMU 的固件能加载（v2.0.261）但 CM3 不执行/不响应 OOB，GPU 自己的 RSC 也起不来。
+
+结论：不是供电和 OPP，而是 **主线 6.16 对 sm8150 + a640 的 GMU/RSC 初始化不完整**。
+pmOS 自己跑 GPU 用的是厂商内核（kgsl，`linux-xiaomi-raphael` 6.5 vendor），不走主线 msm。
+
+要继续攻 GPU，可选：
+
+- 换/pmOS 补丁过的内核版本（例如把 pmOS 的 a6xx 补丁比对过来）
+- 或者放弃主线 GPU，用厂商内核 + kgsl（但那样就没有 /dev/dri 和 GNOME）
+- 或者接受软件渲染
