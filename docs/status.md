@@ -1,4 +1,4 @@
-# raphael 跑 Fedora 43 —— 状态（2026-11-28 12:50）
+# raphael 跑 Fedora 43 —— 状态（2026-11-28 13:25）
 
 ## 现在是什么状态
 
@@ -199,3 +199,58 @@ boot.img          16,228,352  → build/out/boot-fedora616-gt.img
   （现在的 `build/out/boot-fedora616.img` 已经默认带上）。
 - 更“正规”的联网方式是把 NM 的 `usbphone` 改成 `ipv4.method shared`（主机自动开 DHCP+NAT），
   但那样手机要跑 DHCP 客户端；现在的代理方案不用 root 也能用。
+
+## 2026-11-28 13:20 —— GPU / 触摸的进展与新的结论
+
+### boot 分区不是 sda28
+
+之前把 boot.img `dd` 到 `/dev/sda28` 一直"没生效"（重启后还是旧内核），真正的原因是：
+
+| 设备 | 大小 | 说明 |
+|---|---|---|
+| `/dev/sda28` | 64 MiB | 也带 `ANDROID!` 魔数，是**诱饵**，写它不影响启动 |
+| `/dev/sde49` | 128 MiB | **真正的 boot 分区**（和 `fastboot getvar partition-size:boot` 的 `0x8000000` 对上）|
+
+验证方法：把上次 `fastboot flash boot` 的镜像和这两个分区的前 N 字节做 md5，只有 sde49 对上。
+`build/scripts/install-kernel-phone.sh` 现在会自动扫描"带 ANDROID! 且 128 MiB"的分区。
+
+### 面板驱动必须编进内核
+
+第一版用**纯净 6.16.9 树**编，丢了 `panel-ss-ea8076-global.c`
+（`CONFIG_DRM_PANEL_SS_EA8076_GLOBAL`）。后果不是"黑屏"，而是 **`/dev/dri` 整个不存在**：
+DSI 面板没有驱动 → msm 的 component master 等不齐 → DRM 设备不注册 → mutter 连 EGL 都拿不到。
+用他们原来那棵打好补丁的树重编后，`/sys/class/drm/card0-DSI-1` 出现了。
+
+### GPU：camcc 修好了，但还差 GMU/RSC
+
+- `CONFIG_SM_CAMCC_8150=y` 之后，`ad00000.clock-controller` 绑定上了（`driver -> camcc-sm8150`），
+  之前那条 `rpmhpd sync_state() pending due to ad00000.clock-controller` 也没了。
+- 但 GPU 仍然起不来：
+  ```
+  platform 2c6a000.gmu: [drm:a6xx_gmu_set_oob] *ERROR* Timeout waiting for GMU OOB set GPU_SET: 0x0
+  platform 2c6a000.gmu: [drm:a6xx_rpmh_start] *ERROR* Unable to power on the GPU RSC
+  msm_dpu: [drm:adreno_load_gpu] *ERROR* Couldn't power up the GPU: -22
+  ```
+- genpd 里 `gpu_cx_gdsc` / `gpu_gx_gdsc` 都是 `off-0, 0 users` —— GMU 从没被上电，
+  OOB 握手自然超时。下一步要查的是 gpucc 的 GDSC 注册与 adreno 的 `power-domain-names = "cx","gx"`
+  是否匹配，以及 `a6xx_rpmh_start` 用的 RPMh 资源在 DT 里有没有正确描述。
+
+### 触摸：能绑定，但 I2C 上没人应答
+
+- `Goodix-TS 2-005d` 绑定成功；regulator 名改成大写 `AVDD28-supply` / `VDDIO-supply` 后
+  不再报 "supply AVDD28 not found"。
+- 但是：
+  ```
+  Goodix-TS 2-005d: Error reading 1 bytes from 0x8140: -6
+  Goodix-TS 2-005d: I2C communication failure: -6
+  ```
+  `i2cdetect -y 2`（i2c19 = `geniqup@cc0000/i2c@c88000`）**全空**，0x5d 不应答；
+  手动把 GPIO 98/100 拉高、GPIO 54 释放复位后依然不应答。bus 0/1/2 都扫过，没有 0x5d。
+- 所以要么供电/复位映射不对，要么触摸根本不在主线的 i2c19 上（下游 DTS 的 `i2c19` 编号
+  可能对应另一路 QUP）。需要拿一份原厂 DTB 或原理图来对。
+
+### 现在的稳定状态
+
+- 内核：6.16.9-sm8150（远端 16 核机编译，含 EA8076 面板驱动、camcc、Goodix GT9886）
+- 显示：DRM 设备在（card0 + DSI-1 connected），但 GNOME 仍然拿不到 GL renderer
+- 网络/ssh/dnf：正常
