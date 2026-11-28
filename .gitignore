@@ -31,3 +31,5 @@ out/
 .dsh-probe
 .DS_Store
 .work/
+build/xbuild/
+tqftpserv/
