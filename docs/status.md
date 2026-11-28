@@ -974,3 +974,43 @@ PipeWire 仍显示「虚拟输出」sink（它自己的 UCM 匹配还没成功�
   下一步：给 UCM 加 `SectionDevice."Mic"`（WCD934x 路径：AMIC → ADC → DEC0 →
   CDC_IF TX0 → slimbus → MultiMedia capture），然后
   `alsaucm -c Raphael set _enadev Mic` + `arecord`。
+
+## 2026-11-28 22:32 —— 蓝牙隐藏 + 麦克风 UCM 段（采集仍受限）
+
+### 蓝牙隐藏
+
+```
+systemctl disable --now bluetooth && systemctl mask --now bluetooth
+→ masked / inactive
+```
+
+### 麦克风
+
+UCM 里原本只有 `Speaker` / `Headphone`，没有采集设备。已给**两个** UCM 文件都加上 `Mic` 段：
+
+- `/usr/share/alsa/ucm2/Raphael/HiFi.conf`
+- `/usr/share/alsa/ucm2/conf.d/sm8150_raphael/HiFi.conf` ← **卡实际用的是这个**
+
+```ini
+SectionDevice."Mic" {
+	EnableSequence [
+		cset "name='ADC MUX0' AMIC"
+		cset "name='ADC1 Volume' 20"
+		cset "name='DEC0 Volume' 84"
+		cset "name='CDC_IF TX0 MUX'" DEC0"
+	]
+	DisableSequence [ cset "name='CDC_IF TX0 MUX' ZERO" ]
+	Value { CapturePriority 100  CapturePCM "hw:0,0" }
+}
+```
+
+`alsaucm -c sm8150_raphael set _verb HiFi set _enadev Mic` 现在**成功**，
+mixer 也按预期设置（ADC MUX0=AMIC、CDC_IF TX0 MUX=DEC0）。
+
+但 `arecord -D plughw:0,0` 仍然 `EINVAL`（三种格式都试过）。
+
+### 结论：采集需要内核侧改动
+
+采集的 DPCM 前端（MultiMedia1 capture）没有可用的后端 DAI —— 这是
+**sm8150 machine 驱动的 DPCM 链路定义**问题（app 侧的 q6routing 在主线里没有对应），
+单纯改 UCM 解决不了。要支持录音需要改内核的 `snd_soc_dai_link`/路由。
