@@ -1,4 +1,4 @@
-# raphael 跑 Fedora 43 —— 状态（2026-11-28 13:25）
+# raphael 跑 Fedora 43 —— 状态（2026-11-28 13:35）
 
 ## 现在是什么状态
 
@@ -254,3 +254,56 @@ DSI 面板没有驱动 → msm 的 component master 等不齐 → DRM 设备不�
 - 内核：6.16.9-sm8150（远端 16 核机编译，含 EA8076 面板驱动、camcc、Goodix GT9886）
 - 显示：DRM 设备在（card0 + DSI-1 connected），但 GNOME 仍然拿不到 GL renderer
 - 网络/ssh/dnf：正常
+
+## 2026-11-28 13:35 —— 触摸：驱动通了，数据还是错的
+
+### 找到了让触摸芯片应答的三个条件
+
+1. **供电要常开**：`ts_3v3`（gpio98）、`ts_1v8`（gpio100）两个 `regulator-fixed` 加
+   `regulator-always-on`，否则只有 probe 那一下上电，失败后立刻断电。
+2. **复位要拉高**：gpio54 上电后必须释放（高）。之前手动 `gpioset` 一直没生效，
+   是因为 libgpiod v2 没有 `-m` 选项，命令其实报错了（被 `2>/dev/null` 吞了）。
+3. **关键的一步：gpio54 / gpio122 要配 pinctrl 上拉**。下游 DTS 里有：
+
+   ```
+   tp_active: tp_active {
+       pins = "gpio122", "gpio54";
+       function = "gpio";
+       drive-strength = <16>;
+       bias-pull-up;
+   };
+   ```
+
+   我们的触摸节点没有引用它（`pinctrl-0 = <&tp_active>`），引脚是悬空的，
+   地址选择/复位电平都不对，芯片永远不应答。补上之后：
+
+   ```
+   Goodix-TS 2-005d: ID , version: ffff
+   Goodix-TS 2-005d: Invalid config (1079, 2339, 0), using defaults
+   input: Goodix Capacitive TouchScreen as /dev/input/event3
+   i2cdetect -y 2 → 0x5d (UU)
+   ```
+
+   `libinput debug-events --device /dev/input/event3` 能看到 TOUCH_DOWN/MOTION/UP 事件流了。
+
+### 还差什么
+
+事件有了，但**坐标是乱的**：X 恒为 0，Y 是几千的随机值；芯片 ID 读出来是空的、版本 `0xffff`。
+直接 `i2ctransfer -f` 读寄存器也不对：
+
+```
+0x8047: 0xf0 0x00 0x00 0x02 0x5e 0xff 0xff ...
+0x8140: 0x00 0x00 0x04 0x78 ...      (GT9xx 这里应该是 ASCII "9886")
+```
+
+说明 GT9886 **不是**主线的 GT9xx 协议：它需要厂商驱动先下载固件/配置
+（下游 DTS 里就是 `goodix,cfg-name = "goodix_gt9886_cfg_f11.bin"`、`fw-name = "goodix_gt9886_fw_f11.bin"`，
+用的是 `CONFIG_TOUCHSCREEN_GOODIX_GTX8` 那套 vendor 驱动）。芯片现在很可能停在 bootloader 模式，
+所以 ACK 地址但寄存器全是垃圾。
+
+### 下一步（触摸真能用需要）
+
+- 拿到 `goodix_gt9886_fw_f11.bin` / `goodix_gt9886_cfg_f11.bin`（MIUI 的 `/vendor/firmware`，
+  或设备树的 kernel 仓库里常带），
+- 再把 vendor 的 `goodix_ts` 驱动（`gtx8` 那套）移植到 6.16，或者写个只做"上传固件 +
+  读 0x814E 报文"的小驱动。
