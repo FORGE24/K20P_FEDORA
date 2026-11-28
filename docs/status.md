@@ -449,3 +449,40 @@ pmOS 自己跑 GPU 用的是厂商内核（kgsl，`linux-xiaomi-raphael` 6.5 ven
               firmware-name="raphael/crnv21.bin"; }; };
   ```
   我们的 DTS 只有 `&wifi`，没有 uart13/bluetooth，也没有 `qup_uart13` 的 pinctrl。
+
+## 2026-11-28 15:00 —— 蓝牙：固件下载成功（抄 pmOS DTS 的 uart13）
+
+关键点：6.16.9 的 `sm8150.dtsi` 把 QUP2 SE3（`0xc8c000`）建模成 `i2c13`/`spi13`，
+而 pmOS 的 `sm8150.dtsi` 里是 `uart13: serial@c8c000`（还带 `qup_uart13_default`）。
+照 pmOS 抄过来之后：
+
+```dts
+&qupv3_id_2 {
+	/delete-node/ i2c@c8c000;
+	/delete-node/ spi@c8c000;
+
+	uart13: serial@c8c000 { ... bluetooth { compatible = "qcom,wcn3998-bt"; ... }; };
+};
+```
+
+启动日志：
+
+```
+Bluetooth: hci0: QCA Product ID   :0x0000000a
+Bluetooth: hci0: QCA SOC Version  :0x40010224
+Bluetooth: hci0: QCA ROM Version  :0x00001001
+Bluetooth: hci0: QCA Downloading qca/crbtfw01.tlv
+Bluetooth: hci0: QCA Downloading qca/raphael/crnv21.bin
+Bluetooth: hci0: QCA setup on UART is completed      ← 固件下载完成
+```
+
+注意：这颗芯片的 ROM 版本是 `0x01`，所以要 `qca/crbtfw01.tlv`（linux-firmware 只有
+`crbtfw21/32`，所以用 `crbtfw21.tlv` 复制成 `crbtfw01.tlv`；NVM 用 DT 里的
+`firmware-name = "raphael/crnv21.bin"` → 需要 `qca/raphael/crnv21.bin`）。
+
+### 还没完
+
+- `hci0` 已注册，但 `bluetoothctl`/`btmgmt` 里 `Index list with 0 items`（控制器没出现在
+  mgmt 列表里）。需要先把控制器 power on（`hciconfig hci0 up` 或 btmgmt），
+  而 `bluez-deprecated` 这个包在当前代理下下载失败（`All mirrors were tried`）。
+- WiFi 仍然没有 phy：`ath10k_snoc` 绑定 `18800000.wifi` 后就没了下文（没有任何日志）。
