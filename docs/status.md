@@ -839,3 +839,28 @@ dmesg: authenticate → authenticated → associate (status=0) 全部干净
 - 蓝牙：等 16 核机把 7.3 源码传完 → 编译 → 改 `hci_qca.c`（`qca_open`/`qca_setup`）
 - 彻底固定 MAC：给 DTB 的 wifi 节点加 `mac-address`
 - 语音通话：需要音频（ADSP/SLPI 目前被禁用来止 fastrpc 刷屏）
+
+## 2026-11-28 20:05 —— 发行版内核的官方编译方式（从 CI 工作流确认）
+
+`GengWei1997/kernel-deb` tag `kernel-v7.3` 里带完整 CI 工作流
+（`.github/workflows/编译kernel.yml`，已存到 `docs/build/kernel-ci.yml`）：
+
+| 项 | 值 |
+|---|---|
+| Runner | **ubuntu-24.04-arm（原生 aarch64）** |
+| 编译器 | **LLVM 23**（apt.llvm.org 的 llvm.sh 23）+ ccache |
+| 依赖 | build-essential gcc-aarch64-linux-gnu bc flex bison 7zip kmod cpio libssl-dev libelf-dev libdw-dev … |
+| 源码 | `git clone GengWei1997/linux --branch raphael-<ver> --depth 1`（**带 .git**）|
+| 配置 | `cp raphael.config arch/arm64/configs/ && make defconfig raphael.config` |
+| 构建 | `make ARCH=arm64 LLVM=-23 CC="ccache clang-23" HOSTCC="ccache clang-23" deb-pkg` |
+| 产物 | vmlinuz 是 **EFI zboot**（不是裸 Image），配 U-Boot + systemd-boot 引导 |
+
+所以：
+
+- 版本号 `-gc033da1fc4fe` 来自 git describe；
+- Image 大小 28 MB 是 zboot 里 `Image.gz` 解出来的；
+- 我们复现时用 clang + LTO 编出的裸 `Image`（42 MB）放进 Android boot.img 仍然不启动 ——
+  **他们的内核是为 EFI/zboot 引导链构建的**，我们的机器走 ABL + boot.img（裸 Image），
+  差异可能就在 zboot 的打包方式（`CONFIG_EFI_ZBOOT`）或 appended-DTB 的处理上。
+
+手机已用 fastboot 刷回已验证可用的 `boot-gk73-dspoff.img`，恢复正常。
