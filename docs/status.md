@@ -529,3 +529,37 @@ gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-typ
   再 enable 时没有重新写 L 值/配置，`wait_for_pll` 等锁超时。
 - 要么在 `disp_cc_pll1/clk_trion_pll_enable` 路径里补一次配置重写，
   要么把 `disp_cc_pll1` 标成 critical（不随 MDSS runtime suspend 关闭）。
+
+## 2026-11-28 15:45 —— WiFi 的真因：要先让 modem 起来 + tqftpserv
+
+从 Arch 移植仓库（Winter21c/archlinux-xiaomi-raphael，以及它依赖的
+`GengWei1997/kernel-deb` v7.2 固件包）里挖到了关键信息，他们的 raphael DTS 注释写着：
+
+> The WLAN/BT firmware (wlanmdsp.mbn) is fetched and started by the **modem processor**,
+> so the modem has to run for WiFi to work … **tqftpserv** resolves the modem's file requests
+> relative to this firmware-name.
+
+也就是这台机器的 WCN3990 固件不是 AP 直接加载的，而是 **modem（MPSS）通过 QRTR 上的
+TFTP 向主机要 `wlanmdsp.mbn`**，主机侧要跑 `tqftpserv` 这个守护进程。modem 不起来，
+ath10k 的 QMI 握手就永远等不到 WCSS ready —— 这正好解释了我们看到的“probe 完就没下文、
+没有 wlan0、也没有任何报错”。
+
+### 已做
+
+1. 从 pmOS firmware 仓库取了 `modem.mbn`（77 MB），装到
+   `/lib/firmware/qcom/sm8150/xiaomi/raphael/modem.mbn`（DT 里的路径）。
+2. 从 `GengWei1997/kernel-deb` v7.2 的 `firmware-xiaomi-raphael.deb` 里取了设备专属 WiFi 固件：
+   - `ath10k/WCN3990/hw1.0/board-2.bin`（867 KB，和 linux-firmware 的 893 KB 不是同一份）
+   - `ath10k/WCN3990/hw1.0/wlanmdsp.mbn`（3.7 MB，linux-firmware 的是 4.0 MB 的另一版）
+   - `firmware-5.bin` 两边一致（60 字节的 QCA-ATH10K 头）
+3. 手动启动 modem 成功：
+   ```
+   remoteproc remoteproc0: powering up modem
+   remoteproc remoteproc0: Booting fw image qcom/sm8150/xiaomi/raphael/modem.mbn, size 77447296
+   remoteproc remoteproc0: remote processor modem is now up
+   ```
+
+### 还差
+
+`tqftpserv`（meson 工程，依赖 libqrtr + libzstd）。装好并跑起来后，modem 才能取到
+`wlanmdsp.mbn` 并启动 WCSS，ath10k 才会出现 `wlan0`。
