@@ -762,3 +762,27 @@ gnome-shell:  崩溃重启         →  正常运行
 ```
 
 补丁后的 DTB 存在 `build/out/sm8150-xiaomi-raphael-dspoff.dtb`。
+
+## 2026-11-28 17:54 —— 基带/WiFi 全自动，无需手动
+
+干净重启后不碰任何命令，状态如下：
+
+```
+modem: running                                  （remoteproc0 由 modem-start 拉起）
+svc  : rmtfs active · tqftpserv active · upower active · modem-start active
+phy  : phy8                                     （ath10k 由 modem-start 加载、带重试）
+nm   : qrtr0 gsm connected: China Telecom       （ModemManager + NM 自动注册并连上数据）
+       wld0  wifi（设备就绪，等选网）
+load : 0.59 0.39 0.16
+```
+
+也就是说：**开机后不需要任何手动操作**，基带（数据已连上电信）、WiFi 设备、蓝牙设备都自动就位。
+
+自启清单（都在 systemd）：
+
+| unit | 作用 |
+|---|---|
+| `rmtfs.service` | modem EFS（modemst1/2、fsc、fsg） |
+| `tqftpserv.service` | modem 通过 QRTR/TFTP 取固件 |
+| `modem-start.service` | 等 helpers → 启 modem → 45s → 加载 ath10k（最多重试 10 轮）|
+| `upower.service` | 电量/充电显示（覆盖了发行版 unit）|
