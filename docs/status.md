@@ -727,3 +727,38 @@ btmgmt info        → Index list with 0 items
 `hci_register_dev`/`mgmt_index_added` 部分完全一致 —— 所以问题不在蓝牙核心代码，
 更可能是 **hci_uart_qca 的 open 回调**或某个 quirk 让 `hci_dev_do_open` 直接返回
 EOPNOTSUPP。下一步查 `drivers/bluetooth/hci_qca.c` 的 `qca_open`/`qca_setup` 返回值。
+
+## 2026-11-28 17:44 —— 手机卡顿/提权/GNOME 重启的真因：fastrpc 死循环
+
+现象：手机一直弹“要提权”的框、跑一会儿 GNOME 就重启。
+
+根因：**SLPI(17300000)/ADSP(2400000) 两个 remoteproc 没有固件**，它们 glink-edge
+下的 `qcom,fastrpc` 子设备 probe 失败后不断重试：
+
+```
+qcom,fastrpc ...: probe with driver qcom,fastrpc failed with error -22
+qcom_scm firmware:scm: Assign memory protection call failed -22
+```
+
+以 ~1300 行/秒 的速度刷 dmesg/journal：
+
+- load average 7.7
+- journald 涨到 **3 GB**
+- gnome-shell 被拖死、反复重启 → 看起来就是“一直提权 + GNOME 重启”
+
+修复（两步）：
+
+1. 把 GengWei 的 DTB 反编译，给 `remoteproc@17300000`(SLPI) 和 `remoteproc@2400000`(ADSP)
+   加 `status = "disabled"`，重编 DTB、重打包 boot.img 刷入；
+2. journald 限制 `SystemMaxUse=200M`。
+
+结果：
+
+```
+fastrpc 日志: 232308 行/3分钟  →  11 行
+load average: 7.7              →  1.4
+journal:      3 GB             →  174 MB
+gnome-shell:  崩溃重启         →  正常运行
+```
+
+补丁后的 DTB 存在 `build/out/sm8150-xiaomi-raphael-dspoff.dtb`。
