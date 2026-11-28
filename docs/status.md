@@ -608,3 +608,50 @@ GengWei 的 `firmware-xiaomi-raphael.deb` 里有一套完整固件（103 MB）�
 - modem 会请求 `modem_pr/mcfg/configs/mcfg_hw/mbn_hw.dig` 等 mcfg 文件，目前 404
   （不影响 WiFi，但基带可能要）。
 - rootfs 升级到 Fedora 44。
+
+## 2026-11-28 16:50 —— 电池/充电显示修好，dnf 也通了
+
+### 电池 + 充电状态（已可显示）
+
+内核自带 `qcom-battery` 和 `pm8150b-charger`，数据一直都在：
+
+```
+capacity 92%   status Charging   voltage 4.11V   current 55mA   temp 36C
+charger: online=1 status=Charging type=USB current_max=500mA current_now=197mA
+```
+
+之前 GNOME 看不到电量是因为 **upower 起不来**：发行版的 unit 是 `Type=dbus` +
+`ProtectSystem=strict` 那一套，在这套 chroot 启动的 rootfs 上直接以 217 退出。
+用 `/etc/systemd/system/upower.service` 覆盖成简单的 `Type=simple` 之后正常：
+
+```
+state: charging  percentage: 92%  energy-full: 17.6 Wh
+```
+
+### dnf 之前挂掉的真正原因（顺带修了）
+
+`build/scripts/host-share.py` 的代理在收到空请求行时会 `IndexError` 崩掉，
+于是 dnf 的下载全部失败（“All mirrors were tried”）。给它加了长度判断后：
+
+```
+proxy: 200
+dnf5 install gcc  →  99.7 MiB  64.3 MiB/s  ✓
+```
+
+### 蓝牙
+
+7.3 内核上蓝牙固件下载是成功的：
+
+```
+hci0: QCA Downloading qca/crbtfw21.tlv
+hci0: QCA Downloading qca/crnv21.bin
+hci0: QCA setup on UART is completed
+```
+
+但 mgmt 层里没有控制器（`btmgmt -i 0 info` → `Invalid Index`、`bluetoothctl` 看不到），
+所以还连不了设备 —— 下一步查 hci_register_dev/mgmt 注册。
+
+### Fedora 45
+
+`dnf5 system-upgrade download --releasever=45` 已经在后台跑（仓库已加载完，正在下包）。
+下完后 `dnf5 system-upgrade reboot` 进入离线升级。
