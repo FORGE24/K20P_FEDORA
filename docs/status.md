@@ -486,3 +486,46 @@ Bluetooth: hci0: QCA setup on UART is completed      ← 固件下载完成
   mgmt 列表里）。需要先把控制器 power on（`hciconfig hci0 up` 或 btmgmt），
   而 `bluez-deprecated` 这个包在当前代理下下载失败（`All mirrors were tried`）。
 - WiFi 仍然没有 phy：`ath10k_snoc` 绑定 `18800000.wifi` 后就没了下文（没有任何日志）。
+
+## 2026-11-28 15:30 —— 熄屏不亮：display PLL 锁不上（已定位）
+
+用户报告：**熄屏后屏幕再也亮不起来，系统还活着，电源键没反应**。
+
+抓到的内核栈（`msm_mdss_enable` 路径）：
+
+```
+disp_cc_pll1 failed to enable!
+WARNING at drivers/clk/qcom/clk-alpha-pll.c:406 wait_for_pll
+  clk_trion_pll_enable
+  alpha_pll_trion_prepare
+  clk_bulk_prepare
+  msm_mdss_enable
+  mdss_runtime_resume
+  dsi_phy_enable_resource → msm_dsi_phy_enable → dsi_mgr_bridge_pre_enable
+```
+
+即：**显示时钟 PLL（`disp_cc_pll1`，由 `dispcc-sm8250.c` 提供，SM8150 走它的特例分支）在
+MDSS 重新上电时锁不上**。之后 MDSS 的 runtime PM 停在 `error`，DPU 编码器起不来
+（`enc33 intf1 ctl start interrupt wait failed` / `frame done timeout`），面板就永远黑。
+
+这是“熄屏不亮”的根因，不是面板驱动的 prepare/unprepare 问题。
+
+### 已做的规避
+
+按 Arch 移植仓库的做法（他们文档里明确写了要 mask suspend）：
+
+```
+systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target
+gsettings set org.gnome.desktop.session idle-delay 0
+gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type nothing
+gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type nothing
+```
+
+让屏幕不再自动熄、系统也不进 suspend，从而绕开 PLL 重新上电这条路径。
+
+### 真正修复的思路（待做）
+
+- `dispcc-sm8250.c` 里 SM8150 用的是 `clk_alpha_pll_trion_ops`；PLL 在 disable 之后
+  再 enable 时没有重新写 L 值/配置，`wait_for_pll` 等锁超时。
+- 要么在 `disp_cc_pll1/clk_trion_pll_enable` 路径里补一次配置重写，
+  要么把 `disp_cc_pll1` 标成 critical（不随 MDSS runtime suspend 关闭）。

@@ -843,6 +843,7 @@
 	vdd-1.3-rfa-supply = <&vreg_l2c_1p3>;
 	vdd-3.3-ch0-supply = <&vreg_l11c_3p3>;
 	vdd-3.3-ch1-supply = <&vreg_l10c_3p3>;
+	qcom,calibration-variant = "Xiaomi_raphael";
 };
 
 
@@ -881,8 +882,6 @@
 };
 
 &qupv3_id_2 {
-	/delete-node/ i2c@c8c000;
-	/delete-node/ spi@c8c000;
 
 	uart13: serial@c8c000 {
 	compatible = "qcom,geni-uart";
