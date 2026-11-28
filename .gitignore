@@ -30,3 +30,4 @@ out/
 # ---- editor / session junk ----
 .dsh-probe
 .DS_Store
+.work/

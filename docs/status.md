@@ -563,3 +563,48 @@ ath10k 的 QMI 握手就永远等不到 WCSS ready —— 这正好解释了我�
 
 `tqftpserv`（meson 工程，依赖 libqrtr + libzstd）。装好并跑起来后，modem 才能取到
 `wlanmdsp.mbn` 并启动 WCSS，ath10k 才会出现 `wlan0`。
+
+## 2026-11-28 16:30 —— 换 GengWei 7.3 内核后：WiFi / BT / GPU 全部工作
+
+6.16.9 上 modem 的 AP↔MSS 传输层不完整，modem 起不来 → WiFi/基带都无从谈起。
+直接换成 Arch 移植仓库所用的 **GengWei1997/kernel-deb v7.3**（`7.3.0-rc5-sm8150`）：
+
+- 他们的 `vmlinuz` 是 EFI zboot，用 `scripts/extract-vmlinux` 取回裸 `Image` 再 gzip；
+- 用他们的 `sm8150-xiaomi-raphael.dtb`；
+- initramfs / rootfs 仍用我们自己的。
+
+**WiFi 需要三件东西同时在**（这也是之前一直不通的原因）：
+
+1. **rmtfs** — 把手机上的 `modemst1/modemst2/fsc/fsg` 分区通过 QMI 喂给 modem，
+   没有它 `modem.mbn` 起不来（Arch 文档里也是这么写的）。用 musl 静态交叉编译
+   （`.work/xc/rmtfs-static`，`-P` 走 `/dev/disk/by-partlabel`）。
+2. **tqftpserv** — modem 通过 QRTR/TFTP 取文件（`wlanmdsp.mbn`、mcfg 等）。
+   同样 musl 静态编译（`.work/xc/tqftpserv-static`）。
+3. **modem-start** — 按顺序：等 rmtfs/tqftpserv 就绪 → 启动 modem → 等 45s →
+   `modprobe ath10k_snoc`。
+
+结果：
+
+```
+$ uname -r
+7.3.0-rc5-sm8150-gc033da1fc4fe
+
+gpu : /dev/dri/{card0,renderD128}, EGL context ✓, a640_gmu 加载错误 0 次
+wifi: wlan0 + phy0, iw scan 能扫到:
+      XiaShanyun-2.4G / ZTE-A56C60 / XiaShanyun-5G / Second Floor
+bt  : hci0
+modem: running
+svc : rmtfs / tqftpserv / modem-start 全部 active
+```
+
+### 固件补齐
+
+GengWei 的 `firmware-xiaomi-raphael.deb` 里有一套完整固件（103 MB），装到
+`/lib/firmware/qcom/sm8150/Xiaomi/raphael/`（注意大写 `Xiaomi`，他们的内核用这个路径），
+外加 `qcom/a640_gmu.bin` + `qcom/a630_sqe.fw`（GPU 要这两个）。
+
+### 还没做
+
+- modem 会请求 `modem_pr/mcfg/configs/mcfg_hw/mbn_hw.dig` 等 mcfg 文件，目前 404
+  （不影响 WiFi，但基带可能要）。
+- rootfs 升级到 Fedora 44。

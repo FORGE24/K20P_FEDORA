@@ -24,6 +24,9 @@ def handle(c):
             return
         line = data.split(b'\r\n', 1)[0].decode('latin1')
         parts = line.split()
+        if len(parts) < 2:
+            # keep-alive probe or a client that connected and said nothing
+            return
         if parts[0] == 'CONNECT':
             host, port = parts[1].rsplit(':', 1)
             up = socket.create_connection((host, int(port)), timeout=15)
