@@ -786,3 +786,27 @@ load : 0.59 0.39 0.16
 | `tqftpserv.service` | modem 通过 QRTR/TFTP 取固件 |
 | `modem-start.service` | 等 helpers → 启 modem → 45s → 加载 ath10k（最多重试 10 轮）|
 | `upower.service` | 电量/充电显示（覆盖了发行版 unit）|
+
+## 2026-11-28 18:00 —— WiFi 掉线/抽风的两处调整
+
+1. **关闭省电**（ath10k 掉线的经典原因）：
+
+```
+/etc/NetworkManager/conf.d/wifi-powersave-off.conf: wifi.powersave = 2
+iw dev wld0 set power_save off   →  Power save: off
+```
+
+2. **监管域从 00(world) 改成 CN**：原来只有 2.4G 的 2402-2472 且 5G 不可用，
+   5G 网络（XiaShanyun-5G）要么连不上要么掉。
+
+```
+iw reg set CN  → country CN: DFS-FCC
+/etc/systemd/system/wifi-regdom.service（开机执行 iw reg set CN）
+```
+
+## 2026-11-28 18:01 —— 蓝牙 still blocked
+
+`hci0` 引导时 QCA 固件下载完成（`QCA setup on UART is completed`），但设备只有
+`device/power/reset/rfkill0/uevent`，缺 `name/address/features`，且
+`hciconfig hci0 up` → `-EOPNOTSUPP`、mgmt 索引为空 —— 需要在 `hci_qca.c` 的
+`qca_open`/`qca_setup` 上做修改（下一步）。
