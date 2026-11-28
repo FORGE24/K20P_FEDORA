@@ -1,4 +1,4 @@
-# raphael 跑 Fedora 43 —— 状态（2026-11-28 13:35）
+# raphael 跑 Fedora 43 —— 状态（2026-11-28 13:50）
 
 ## 现在是什么状态
 
@@ -307,3 +307,54 @@ DSI 面板没有驱动 → msm 的 component master 等不齐 → DRM 设备不�
   或设备树的 kernel 仓库里常带），
 - 再把 vendor 的 `goodix_ts` 驱动（`gtx8` 那套）移植到 6.16，或者写个只做"上传固件 +
   读 0x814E 报文"的小驱动。
+
+## 2026-11-28 13:50 —— 触摸搞定（厂商 GT9886 驱动）
+
+主线的 goodix 驱动对 GT9886 无效（芯片不在 GT9xx 协议上，读出来全是垃圾）。
+pmOS 那边用的是厂商驱动 + 固件，这次把它移到 6.16 上：
+
+- 驱动源码：`degdag-mohamed/linux`（pmOS raphael 内核）的
+  `drivers/input/touchscreen/goodix_driver_gt9886/`，13 个文件
+- 固件：pmOS 的 `device/testing/firmware-xiaomi-raphael`（touchscreen 子包），
+  源仓库 `dabao1955/pmos_firmware_xiaomi_raphael`
+  - `goodix_gt9886_fw_f11.bin` (88 KB)、`goodix_gt9886_cfg_f11.bin` (1.8 KB)
+
+移植到 6.16 的改动（`build/scripts/fetch-gtx8-driver.sh` 可一键重现）：
+
+| 问题 | 处理 |
+|---|---|
+| `asm/unaligned.h` 不存在 | 换 `linux/unaligned.h` |
+| `strlcpy` 已删除 | 换 `strscpy` |
+| `bin_attribute` 回调签名变了 | 加 `const` |
+| `platform_driver.remove` 改 `void` | 改签名、去掉 `return 0` |
+| `drm/msm_drm_notify.h` / `backlight_register_notifier` 主线没有 | `#ifdef CONFIG_DRM` → 自己的宏，整段裁掉 |
+| 多文件驱动 | 合成一个 `goodix_gtx8.o` |
+
+DTS 换成厂商绑定（`compatible = "goodix,gt9889"`、`goodix,reset-gpio/irq-gpio/vdd-gpio/avdd-gpio`、
+`goodix,cfg-name`…），**去掉**之前的 `regulator-fixed`（GPIO 98/100 由驱动自己管），
+`pinctrl-0 = <&tp_active>` 保留（gpio54/122 上拉是必需的）。
+固件放进 **initramfs**（驱动内建，启动早期就 probe）。
+
+结果：`input: goodix_ts as /devices/platform/goodix_ts.0/input/input2`，触摸可用。
+
+### GPU：仍然卡在 GMU
+
+DRM/显示正常（`card0` + `DSI-1 connected`），但 Adreno 640 起不来：
+
+```
+[drm] Loaded GMU firmware v2.0.261
+a6xx_gmu_set_oob: Timeout waiting for GMU OOB set GPU_SET: 0x0
+a6xx_rpmh_start: Unable to power on the GPU RSC
+adreno_load_gpu: Couldn't power up the GPU: -22
+```
+
+已排除/确认的：
+
+- camcc 已绑定（`CONFIG_SM_CAMCC_8150=y`），`rpmhpd sync_state pending` 消失了
+- zap shader 体积问题已解决（`gpu_mem` 只有 8 KiB，用 3.2 KiB 的 a630_zap）
+- `gpu_cx_gdsc` / `gpu_gx_gdsc` 始终 `off / 0 users`，GMU 的 cx/gx 电源域没被真正打开
+- GPU 的 `vdd`/`vddcx` 是 dummy regulator（DT 里没有 supply），OPP 表也没注册出来
+  （`/sys/bus/platform/devices/2c00000.gpu/opp` 不存在）
+
+结论：sm8150 的 a640 在主线 6.16 上的 GMU 上电链路还不完整（pmOS 自己也是用厂商内核跑 GPU）。
+GNOME 能起但 mutter 报 `egl: failed to create dri2 screen`，即没有 GL 加速。
