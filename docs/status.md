@@ -682,3 +682,48 @@ kernel 7.3.0-rc5-sm8150-gc033da1fc4fe
 注：用户提供的 `Fedora-Workstation-Live-45-1.4.aarch64.iso` 里 **没有 RPM 包**
 （只有 LiveOS/squashfs.img），不能当包源用；升级走的是 dnf 在线事务。
 该 ISO 可作为“全新 F45 rootfs”的备用来源（unsquashfs 提取）。
+
+## 2026-11-28 17:32 —— WiFi 修好，蓝牙定位到 hci_register_dev
+
+### WiFi（F45 上已恢复）
+
+升级后 ath10k 没绑上。把 `modem-start.sh` 改成：
+
+1. 等 `rmtfs`/`tqftpserv` 都 active；
+2. 启动 modem；
+3. 等 45 秒（modem 取固件 + 拉起 WCSS）；
+4. `modprobe ath10k_snoc`，然后**最多 10 次**检查 `/sys/class/ieee80211/phy0`，
+   没有就 `unbind`/`bind` 重来。
+
+结果（F45 + 7.3 内核）：
+
+```
+phy0 ✓   wlan0 ✓ (5e:fd:1d:57:c3:02)
+```
+
+脚本已收进 `build/scripts/phone/modem-start.sh`。
+
+### 蓝牙：hci0 建出来了但注册没完成
+
+```
+hciconfig -a
+  hci0: Type: Primary  Bus: UART
+        BD Address: 39:90:21:64:07:00
+        ACL MTU: 0:0  SCO MTU: 0:0
+        DOWN RAW
+        RX bytes:354 acl:0 sco:0 events:50 errors:0
+        TX bytes:186171 acl:0 sco:0 commands:756 errors:0     ← QCA 固件下载跑完了
+
+hciconfig hci0 up  → Can't init device hci0: Operation not supported (95)
+btmgmt info        → Index list with 0 items
+```
+
+即：**HCI 设备在 sysfs 里、QCA 协议跑完了、也能收发 HCI 命令（756 条），
+但 `hci_dev_open()` 返回 `-EOPNOTSUPP`，mgmt 索引里也没有它**。
+两者是同一个根因：`hci_register_dev()` 走到一半（device_add 之后）失败，
+设备留在半注册状态。
+
+对比过他们 7.3 内核的 `net/bluetooth/hci_core.c`，与主线 7.2.3 的 diff 只有 348 行、
+`hci_register_dev`/`mgmt_index_added` 部分完全一致 —— 所以问题不在蓝牙核心代码，
+更可能是 **hci_uart_qca 的 open 回调**或某个 quirk 让 `hci_dev_do_open` 直接返回
+EOPNOTSUPP。下一步查 `drivers/bluetooth/hci_qca.c` 的 `qca_open`/`qca_setup` 返回值。
